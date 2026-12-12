@@ -1,4 +1,4 @@
-/* Update to Today dialog. Settings change only after inventory confirmation. */
+/* Calendar and inventory sync. Settings change only after inventory confirmation. */
 (function(){
 'use strict';
 const update=TimelineUpdate,byId=id=>document.getElementById(id);
@@ -11,7 +11,7 @@ function syncButton(){
  const start=form.elements.asOf.value,today=update.gameDate();
  open.disabled=button.disabled||!forecast||start>today;
  open.title=!forecast?'Build a timeline first':
-  start>today?'The timeline starts after the current game date':'Review completed actions and update your inventory';
+  start>today?'The timeline starts after the current game date':'Review completed actions and sync your calendar and inventory';
 }
 
 function updateCheckCount(){
@@ -27,7 +27,7 @@ function showStep(confirming){
  byId('todayChecklistFooter').hidden=confirming;
  byId('todayConfirmationFooter').hidden=!confirming;
  byId('backToTodayChecklist').hidden=!draft.hasChecklist;
- heading.textContent=confirming?'Confirm Today’s Inventory':'Update to Today';
+ heading.textContent=confirming?'Confirm Today’s Inventory':'Sync Calendar & Inventory';
  dialog.querySelector('.aboutDialogContent').scrollTop=0;
  heading.focus({preventScroll:true});
 }
@@ -44,7 +44,7 @@ function renderChecklist(settings,today,selected=new Set()){
   const details='<span class="todayRowDetails">'+actionText(row,cost)+'</span>';
   if(!actionable)return '<div class="todayReviewRow todayContextRow">'+date+details+'</div>';
   return '<label class="todayReviewRow check"><input type="checkbox" value="'+index+'"'+(selected.has(index)?' checked':'')+'>'+date+details+'</label>';
- }).join('')||'<p class="hint">You can continue to review your inventory and update the date.</p>';
+ }).join('')||'<p class="hint">Continue to review your inventory and calendar.</p>';
  const last=forecast.rows.at(-1)?.date;
  byId('todayReviewDates').textContent=short(settings.asOf)+' through '+short(today)+(last&&last<today?' · Timeline ends '+short(last):'');
  updateCheckCount();
@@ -93,6 +93,35 @@ function numberField(field,labelMarkup,value){
   '"'+max+placeholder+required+'></label>';
 }
 
+function reviewEventProgress(summary){
+ const container=byId('todayEventProgress');
+ container.replaceChildren();
+ const [item]=summary.eventProgress;
+ if(!item||summary.position.event==='Total Mobilization')return;
+ const layout=byId('currentEventControls').cloneNode(true);
+ layout.removeAttribute('id');
+ layout.hidden=false;
+ layout.disabled=false;
+ const legend=layout.querySelector('legend');
+ legend.removeAttribute('id');
+ legend.textContent=summary.position.event;
+ const wrappers=[...layout.querySelectorAll('[data-current-progress]')];
+ const active=wrappers.find(wrapper=>wrapper.dataset.currentProgress===summary.position.event);
+ for(const wrapper of wrappers)if(wrapper!==active)wrapper.remove();
+ const input=active.querySelector('input');
+ input.value=item.value;
+ const radios=[...layout.querySelectorAll('input[name="currentEventStatus"]')];
+ for(const radio of radios)radio.checked=radio.value===summary.currentEventStatus;
+ function syncSelection(){
+  const partial=radios.some(radio=>radio.checked&&radio.value==='partial');
+  active.hidden=false;
+  input.disabled=!partial;
+ }
+ layout.addEventListener('change',syncSelection);
+ syncSelection();
+ container.append(layout);
+}
+
 function reviewInventory(){
  if(refreshDraftDate())return;
  const selected=selectedActions();
@@ -100,7 +129,7 @@ function reviewInventory(){
  try{
   summary=update.collectReview(draft.settings,draft.rows,selected,draft.today);
   if(![...form.elements.passSeason.options].some(option=>Number(option.value)===summary.position.passSeason)){
-   throw Error('Season '+summary.position.passSeason+' is outside the planner’s season list. Review the current season in Time & Income.');
+   throw Error('Season '+summary.position.passSeason+' is outside the planner’s season list. Review the current season in Calendar & Income.');
   }
  }catch(error){
   showStep(false);
@@ -108,13 +137,15 @@ function reviewInventory(){
   return;
  }
  draft.summary=summary;
- const {position,values,remaining,days,negative,vipBought,isFinished}=summary;
+ const {position,values,remaining,days,negative,vipBought}=summary;
  const cards=[
   ['Your Inventory',Object.keys(update.inventory).map(field=>numberField(field,inventoryLabel(field),Math.max(0,values[field]))).join('')],
   ['Crystal Shop Inventory',Object.entries(update.shop).map(([field,[,cap]])=>numberField(field,inventoryLabel(field),Math.max(0,Math.min(cap,remaining[field])))).join('')],
  ];
  byId('todayInventoryFields').innerHTML=cards.map(([title,body])=>'<fieldset><legend>'+title+'</legend><div class="todayCountGrid">'+body+'</div></fieldset>').join('');
- byId('todayPassFields').innerHTML=update.passIds.map(id=>{
+ const selectedPasses=update.passIds.filter(id=>update.mallPassSelected(draft.settings,id));
+ byId('todayPassFields').closest('details').hidden=!selectedPasses.length;
+ byId('todayPassFields').innerHTML=selectedPasses.map(id=>{
   const field=update.daysField(id),{label,icon}=mallPassDisplay(id,position.passSeason);
   const markup='<span><img class="passRewardIcon" src="'+esc(icon)+'" alt="" width="32" height="32"><span class="resourceMark pass">'+esc(label)+'</span></span>';
   return numberField(field,markup,days[field]);
@@ -123,8 +154,8 @@ function reviewInventory(){
   position.seasonTiming.startsWith('pre')?'Pre-Season S'+(position.passSeason+1)+' · Week '+position.seasonTiming.slice(3):
   position.seasonTiming==='post'?'Post-Season S'+position.passSeason+' · Week '+position.phaseWeek:'Season 0';
  byId('todayPositionSummary').textContent=short(draft.today)+' · '+timing+(position.eventStart?' · '+position.event:'');
- byId('todayEventCheck').hidden=!position.eventStart||draft.today<position.eventStart||draft.today>position.eventEnd;
- reviewForm.elements.isFinished.checked=isFinished;
+ reviewEventProgress(summary);
+
  const messages=[];
  if(negative.length)messages.push('Some checked actions need resources from unchecked rows. Review '+negative.join(', ')+' before confirming.');
  const newPacks=vipBought.filter(level=>!draft.settings.vipBought.includes(level)).length;
@@ -138,15 +169,31 @@ byId('reviewTodayInventory').addEventListener('click',reviewInventory);
 reviewForm.addEventListener('submit',event=>{
  event.preventDefault();
  if(!draft?.summary||refreshDraftDate())return;
- const {days,budgets,position,flags,vipBought,carry}=draft.summary;
+ const {days,budgets,position,vipBought,carry,eventProgress}=draft.summary;
  for(const field of [...Object.keys(update.inventory),...Object.keys(update.shop),...Object.keys(days)]){
-  form.elements[field].value=reviewForm.elements[field].value;
+  form.elements[field].value=reviewForm.elements[field]?.value??days[field];
  }
  for(const [key,value] of Object.entries(budgets))form.elements[key].value=value;
  for(const field of ['asOf','passSeason','seasonTiming','phaseWeek','event'])form.elements[field].value=position[field];
- for(const [key,value] of Object.entries(flags))form.elements[key].checked=value;
- form.elements.isFinished.checked=reviewForm.elements.isFinished.checked;
+ const currentEventStatus=reviewForm.elements.currentEventStatus?.value??draft.summary.currentEventStatus;
+ form.elements.currentEventStatus.value=currentEventStatus;
+ if(currentEventStatus==='complete'&&position.event==='Total Mobilization'&&draft.settings.tmMode==='save')carry.tmLastEvent=position.eventStart;
  for(const level of vipBought)form.elements['vipBought'+level].checked=true;
+ for(const item of update.progressFields){
+  const input=form.elements[item.field];
+  if(input)input.value='';
+ }
+ for(const item of eventProgress){
+  const reviewed=reviewForm.elements[item.field];
+  if(!reviewed)continue;
+  const value=currentEventStatus==='partial'?reviewed.value:'';
+  form.elements[item.field].value=value;
+  if(value!==''){
+   carry.progress??={start:position.eventStart};
+   carry.progress[item.key]=update.progressValue(item,value);
+  }else if(carry.progress&&currentEventStatus!=='complete')delete carry.progress[item.key];
+ }
+ form.elements.eventProgressScope.value=eventProgress.length?update.progressScope(position):'';
  form.elements.completedActions.value=JSON.stringify(carry);
  scheduleControls();
  const next=form.elements.nextSeasonDate;
