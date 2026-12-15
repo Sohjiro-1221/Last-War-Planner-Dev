@@ -159,7 +159,7 @@ function reviewInventory(){
   return;
  }
  draft.summary=summary;
- const {position,values,remaining,negative,vipBought}=summary;
+ const {position,values,remaining,negative,vipBought,glitterBasesBought}=summary;
  const cards=[
   ['Your Inventory',Object.keys(update.inventory).map(field=>numberField(field,inventoryLabel(field),Math.max(0,values[field]))).join('')],
   ['Crystal Shop Inventory',Object.entries(update.shop).map(([field,[,cap]])=>numberField(field,inventoryLabel(field),Math.max(0,Math.min(cap,remaining[field])))).join('')],
@@ -175,6 +175,7 @@ function reviewInventory(){
  if(negative.length)messages.push('Some checked actions need resources from unchecked rows. Review '+negative.join(', ')+' before confirming.');
  const newPacks=vipBought.filter(level=>!draft.settings.vipBought.includes(level)).length;
  if(newPacks)messages.push(newPacks+' VIP '+(newPacks===1?'pack will':'packs will')+' be marked as purchased.');
+ for(const base of glitterBasesBought)messages.push(update.marketBases[base].name+' will be marked as purchased.');
  reviewNote.textContent=messages.join(' ');
  reviewNote.hidden=!messages.length;
  showStep(true);
